@@ -1,0 +1,5 @@
+{
+  "name": "my-claude-code-token-usage",
+  "owner": { "name": "akthrms" },
+  "plugins": [{ "name": "my-claude-code-token-usage", "source": "./" }]
+}
