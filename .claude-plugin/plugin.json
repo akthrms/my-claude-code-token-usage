@@ -1,6 +1,6 @@
 {
   "name": "my-claude-code-token-usage",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "コンテキスト使用率とプランの利用枠を入力欄の上に表示する",
   "types": "./types/index.d.ts",
   "license": "MIT"

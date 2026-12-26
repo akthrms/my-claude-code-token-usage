@@ -1,5 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { Register, SessionContextUsage, SessionRateLimit } from 'claude-code'
+import type {
+  EngineInterface,
+  Register,
+  SessionContextUsage,
+  SessionRateLimit,
+} from 'claude-code'
 
 import type { Limit, Usage } from '../types'
 
@@ -19,6 +24,8 @@ const LABELS: Record<string, string> = {
 const labelOf = (kind: string) => LABELS[kind] ?? kind
 
 const GRAY = 'inactive'
+
+const BAR = 12
 
 // 余裕があるうちは数値もバーもグレーにする
 const colorOf = (percent: number) =>
@@ -49,32 +56,48 @@ const resetText = (limit: Limit) => {
   return ` (〜${date}${time})`
 }
 
-const toUsage = (from: {
-  context: SessionContextUsage
-  rateLimits: SessionRateLimit[]
-}): Usage => ({
-  tokens: from.context.tokens ?? null,
-  percent: from.context.percent ?? null,
-  window: from.context.window,
-  limits: from.rateLimits.map(one => ({
-    kind: one.kind,
-    // 切り捨てて、表示と色の境目をずらさない
-    percent: Math.floor(one.percentUsed),
-    resetsAt: one.resetsAt ?? null,
-  })),
-})
+// statusline と同じく、自動コンパクトのウィンドウを分母にする。
+// モデルの上限より小さいことがある (1M のモデルで約400k など)
+const toUsage = (
+  from: { context: SessionContextUsage; rateLimits: SessionRateLimit[] },
+  window: number,
+): Usage => {
+  const tokens = from.context.tokens ?? null
+
+  return {
+    tokens,
+    percent: tokens === null ? null : Math.min(100, Math.round((tokens / window) * 100)),
+    window,
+    limits: from.rateLimits.map(one => ({
+      kind: one.kind,
+      // 切り捨てて、表示と色の境目をずらさない
+      percent: Math.floor(one.percentUsed),
+      resetsAt: one.resetsAt ?? null,
+    })),
+  }
+}
+
+// モデルや設定の変更で変わるので、計測のたびに取る。
+// summary は手元で見積もるだけで、リクエストを送らない
+const compactWindowOf = async ($: EngineInterface, context: SessionContextUsage) => {
+  const measured = await $.session.usage({ breakdown: 'summary' })
+
+  return measured.context.breakdown?.rawMaxTokens || context.window
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     // 会話の途中で読み込まれても、次の応答を待たずに表示する
-    const now = toUsage(await $.session.usage())
+    const from = await $.session.usage()
+    const now = toUsage(from, await compactWindowOf($, from.context))
     await update($, usage, () => now)
 
     return next(e)
   })
 
   on('session.measure', async ($, e, next) => {
-    await update($, usage, () => toUsage(e))
+    const now = toUsage(e, await compactWindowOf($, e.context))
+    await update($, usage, () => now)
 
     return next(e)
   })
@@ -89,25 +112,29 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const isTerminal = e.surface === 'terminal'
     const percent = now.percent ?? 0
+    const filled = Math.min(BAR, Math.round((percent / 100) * BAR))
 
     return (
       <Box columnGap="lg" rowGap="xs" alignItems="center" flexWrap="wrap">
         <Box gap="sm" alignItems="center">
           <Text color={GRAY}>コンテキスト</Text>
-          <Box
-            width={12}
-            flexShrink={0}
-            height={isTerminal ? 1 : 0.3}
-            backgroundColor={isTerminal ? 'userMessageBackground' : 'promptBorder'}
-          >
-            {percent > 0 && (
-              <Box
-                width={`${Math.min(100, Math.round(percent))}%`}
-                height={isTerminal ? 1 : 0.3}
-                backgroundColor={colorOf(percent)}
-              />
-            )}
-          </Box>
+          {isTerminal ? (
+            // 端末では背景色に頼らず文字でバーを描く。テーマに依らず読める
+            <Text>
+              <Text color={colorOf(percent)}>{'█'.repeat(filled)}</Text>
+              <Text color="subtle">{'░'.repeat(BAR - filled)}</Text>
+            </Text>
+          ) : (
+            <Box width={BAR} flexShrink={0} height={0.3} backgroundColor="promptBorder">
+              {percent > 0 && (
+                <Box
+                  width={`${Math.min(100, Math.round(percent))}%`}
+                  height={0.3}
+                  backgroundColor={colorOf(percent)}
+                />
+              )}
+            </Box>
+          )}
           <Text tabular color={colorOf(percent)}>
             {now.tokens === null
               ? `— / ${short(now.window)}`

@@ -59,7 +59,46 @@ test('使用率と利用枠を表示し、測定のたびに更新する', async
   }
 })
 
+test('自動コンパクトのウィンドウを分母にする', async ($, on) => {
+  let rawMaxTokens = 200000
+  on('session.usage', (_, e) => {
+    expect(e.breakdown).toBe('summary')
+
+    return {
+      value: {
+        startedAt: 0,
+        context: { window: 1000000, breakdown: { rawMaxTokens } },
+        rateLimits: [],
+      },
+    } as never
+  })
+  on('session.measure', (_, e) => ({ changed: e.changed }))
+
+  // モデルの上限が同じまま変わっても、次の計測で追いつく
+  for (const size of [200000, 400000]) {
+    rawMaxTokens = size
+    await $.session.measure({
+      context: { tokens: 56778, window: 1000000, percent: 5 },
+      rateLimits: [],
+      changed: ['context'],
+    })
+  }
+
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ type: 'Text', text: /^14% \(57k \/ 400k\)$/ })).toBeDefined()
+    await ui.unmount()
+  }
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^██░{10}$/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('7日間枠のリセットは60%から日付つきで出る', async ($, on) => {
+  on('session.usage', () => ({
+    value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] },
+  }))
   on('session.measure', (_, e) => ({ changed: e.changed }))
   const at = new Date('2026-12-30T10:05:00Z')
   const reset = ` (〜${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:05)`
